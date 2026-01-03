@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Живое 3D рисование</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; }
+        #ui {
+            position: absolute; top: 20px; left: 20px; z-index: 10;
+            color: white; pointer-events: none;
+        }
+        .btn {
+            padding: 10px 20px; background: #ff4757; color: white;
+            border: none; border-radius: 5px; cursor: pointer;
+            pointer-events: auto; font-weight: bold; margin-top: 10px;
+        }
+        #video-preview {
+            position: absolute; bottom: 20px; right: 20px;
+            width: 200px; height: 150px; border: 2px solid #555;
+            transform: scaleX(-1); border-radius: 10px; overflow: hidden;
+        }
+        video { width: 100%; height: 100%; object-fit: cover; }
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <h1>Рисуй пальцем в воздухе</h1>
+        <p>Подними указательный палец, чтобы начать.<br>Сожми кулак или убери руку, чтобы начать новую линию.</p>
+        <button class="btn" onclick="clearScene()">Очистить всё</button>
+    </div>
+
+    <div id="video-preview">
+        <video id="input_video"></video>
+    </div>
+
+    <!-- Библиотеки -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        const videoElement = document.getElementById('input_video');
+        let currentPoints = [];
+        let allMeshes = [];
+
+        // --- НАСТРОЙКА THREE.JS ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // Свет
+        const light = new THREE.PointLight(0xffffff, 1, 100);
+        light.position.set(0, 0, 10);
+        scene.add(light);
+        scene.add(new THREE.AmbientLight(0x404040, 2));
+
+        camera.position.z = 8;
+
+        // --- СОЗДАНИЕ 3D ЛИНИИ ---
+        function update3DLine(points) {
+            if (points.length < 2) return null;
+
+            // Превращаем точки в кривую
+            const curve = new THREE.CatmullRomCurve3(
+                points.map(p => new THREE.Vector3(p.x, p.y, p.z))
+            );
+
+            // Создаем объемную "трубку" вокруг кривой
+            const geometry = new THREE.TubeGeometry(curve, points.length * 2, 0.1, 8, false);
+            const material = new THREE.MeshPhongMaterial({ 
+                color: 0x00ffcc, 
+                emissive: 0x004433,
+                shininess: 100 
+            });
+
+            const mesh = new THREE.Mesh(geometry, material);
+            return mesh;
+        }
+
+        let activeMesh = null;
+
+        // --- НАСТРОЙКА MEDIAPIPE (HANDS) ---
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // Указательный палец (точка 8)
+                const indexFinger = landmarks[8];
+                
+                // Проверка: поднят ли палец (расстояние между кончиком и суставом)
+                const isDrawing = indexFinger.y < landmarks[6].y;
+
+                if (isDrawing) {
+                    // Преобразуем координаты (инвертируем X для зеркальности)
+                    const x = (0.5 - indexFinger.x) * 15;
+                    const y = (0.5 - indexFinger.y) * 10;
+                    const z = (0.5 - landmarks[8].z) * 5; // Небольшая глубина
+
+                    currentPoints.push({ x, y, z });
+
+                    // Удаляем старую версию текущей линии и рисуем новую обновленную
+                    if (activeMesh) scene.remove(activeMesh);
+                    if (currentPoints.length > 1) {
+                        activeMesh = update3DLine(currentPoints);
+                        scene.add(activeMesh);
+                    }
+                } else {
+                    // Если палец опущен, сохраняем линию и начинаем новую
+                    if (activeMesh) {
+                        allMeshes.push(activeMesh);
+                        activeMesh = null;
+                        currentPoints = [];
+                    }
+                }
+            }
+        });
+
+        const cameraFeed = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        cameraFeed.start();
+
+        // --- ФУНКЦИИ УПРАВЛЕНИЯ ---
+        function clearScene() {
+            allMeshes.forEach(m => scene.remove(m));
+            if (activeMesh) scene.remove(activeMesh);
+            allMeshes = [];
+            currentPoints = [];
+        }
+
+        // Анимация (вращение всей сцены для эффекта 3D)
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            // Медленно вращаем сцену, чтобы видеть объем
+            scene.rotation.y += 0.005;
+            
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        // Адаптация под размер экрана
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
